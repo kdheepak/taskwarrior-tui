@@ -219,6 +219,7 @@ impl TaskwarriorTui {
       None
     };
     let event_loop = crate::event::EventLoop::new(tick_rate, init_event_loop);
+    let contexts = ContextsState::new(c.uda_context_menu_search_name_only);
 
     let mut app = Self {
       should_quit: false,
@@ -261,7 +262,7 @@ impl TaskwarriorTui {
       show_completion_pane: false,
       report: report.to_string(),
       projects: ProjectsState::new(),
-      contexts: ContextsState::new(),
+      contexts,
       reports: ReportsState::new(),
       task_version,
       error: None,
