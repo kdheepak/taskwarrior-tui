@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@v5.2.9
+      - uses: jdx/mise-action@v5.6.2
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: coverage-${{ runner.os }}
