@@ -14,9 +14,11 @@ jobs:
     name: Check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: jdx/mise-action@v5.2.9
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: cargo-${{ runner.os }}
       - run: mise run taskwarrior-tui:cargo-check
@@ -25,14 +27,16 @@ jobs:
     name: Test Suite
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: jdx/mise-action@v5.2.9
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: cargo-${{ runner.os }}
       - name: Restore cached Taskwarrior build
         id: taskwarrior-cache
-        uses: actions/cache@v6
+        uses: actions/cache@v6.1.0
         with:
           path: tmp/taskwarrior-install
           key: ${{ runner.os }}-taskwarrior-${{ hashFiles('.config/mise.toml', '.config/mise/tasks/taskwarrior-tui/build-taskwarrior') }}
@@ -50,16 +54,18 @@ jobs:
 
 
   generate_coverage:
-    uses: ./.github/workflows/generate_coverage.yml
+    uses: ./.github/workflows/generate_coverage.yml # zizmor: ignore[self-repository] actionlint rejects $/
     needs: test
 
   fmt:
     name: Rustfmt
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: jdx/mise-action@v5.2.9
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: cargo-${{ runner.os }}
       - run: mise run taskwarrior-tui:cargo-fmt
@@ -68,9 +74,11 @@ jobs:
     name: Clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: jdx/mise-action@v5.2.9
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: cargo-${{ runner.os }}
       - run: mise run taskwarrior-tui:cargo-clippy

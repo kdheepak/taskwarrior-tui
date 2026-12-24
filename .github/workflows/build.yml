@@ -68,9 +68,11 @@ jobs:
       RUSTFLAGS: ${{ matrix.rust_flags }}
       MACOSX_DEPLOYMENT_TARGET: 10.7
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: jdx/mise-action@v5.2.9
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: cargo-${{ runner.os }}-${{ matrix.target }}
       - name: Install Rust target
@@ -80,7 +82,7 @@ jobs:
       - name: Build release binary
         run: cargo build --release ${{ matrix.features }} --target=${{ matrix.target }}
       - name: Compress binaries
-        uses: svenstaro/upx-action@v3
+        uses: svenstaro/upx-action@3.0.0 # zizmor: ignore[archived-uses]
         with:
           files: target/${{ matrix.target }}/release/taskwarrior-tui${{ matrix.binary_postfix }}
           args: ${{ matrix.upx_args }}
@@ -93,12 +95,12 @@ jobs:
           cd target/${{ matrix.target }}/release
           tar czvf taskwarrior-tui-${{ matrix.target }}.tar.gz taskwarrior-tui${{ matrix.binary_postfix }}
           if [[ ${{ runner.os }} == 'Windows' ]]; then
-            certutil -hashfile taskwarrior-tui-${{ matrix.target }}.tar.gz sha256 | grep -E [A-Fa-f0-9]{64} > taskwarrior-tui-${{ matrix.target }}.sha256
+            certutil -hashfile taskwarrior-tui-${{ matrix.target }}.tar.gz sha256 | grep -E '[A-Fa-f0-9]{64}' > taskwarrior-tui-${{ matrix.target }}.sha256
           else
             shasum -a 256 taskwarrior-tui-${{ matrix.target }}.tar.gz > taskwarrior-tui-${{ matrix.target }}.sha256
           fi
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: taskwarrior-tui-${{ matrix.target }}
           path: |
@@ -113,13 +115,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download build artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v8.0.2
         with:
           path: release-artifacts
           pattern: taskwarrior-tui-*
           merge-multiple: true
       - name: Releasing assets
-        uses: softprops/action-gh-release@v3.0.4
+        uses: softprops/action-gh-release@v3.0.4 # zizmor: ignore[superfluous-actions]
         with:
           files: |
             release-artifacts/*.tar.gz
