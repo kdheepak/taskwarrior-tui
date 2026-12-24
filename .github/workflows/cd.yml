@@ -4,15 +4,18 @@ on:
   release:
     types: [published]
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   build:
-    uses: ./.github/workflows/build.yml
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build.yml # zizmor: ignore[self-repository] actionlint rejects $/
 
   generate_coverage:
-    uses: ./.github/workflows/generate_coverage.yml
+    permissions:
+      contents: read
+    uses: ./.github/workflows/generate_coverage.yml # zizmor: ignore[self-repository] actionlint rejects $/
 
   homebrew:
     name: Bump Homebrew formula
@@ -27,26 +30,29 @@ jobs:
           formula: taskwarrior-tui
 
   deb:
+    permissions:
+      contents: write
     name: Publish deb package
     runs-on: ubuntu-latest
     steps:
       - name: Check out Git repository
-        uses: actions/checkout@v7
-      - uses: jdx/mise-action@v5.2.9
-      - uses: Swatinem/rust-cache@v2
+        uses: actions/checkout@v7.0.1
         with:
-          shared-key: cargo-${{ runner.os }}
+          persist-credentials: false
+      - uses: jdx/mise-action@v5.2.9
+        with:
+          cache: false
       - run: cargo build --release
       - name: Build deb package
         run: mise run taskwarrior-tui:package-deb
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: taskwarrior-tui-deb
           path: target/debian/taskwarrior-tui.deb
       - name: Releasing assets
         if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v3.0.4
+        uses: softprops/action-gh-release@v3.0.4 # zizmor: ignore[superfluous-actions]
         with:
           files: |
             target/debian/*.deb
@@ -54,28 +60,31 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   rpm:
+    permissions:
+      contents: write
     name: Publish rpm package
     runs-on: ubuntu-latest
     steps:
       - name: Check out Git repository
-        uses: actions/checkout@v7
-      - uses: jdx/mise-action@v5.2.9
-      - uses: Swatinem/rust-cache@v2
+        uses: actions/checkout@v7.0.1
         with:
-          shared-key: cargo-${{ runner.os }}
+          persist-credentials: false
+      - uses: jdx/mise-action@v5.2.9
+        with:
+          cache: false
       - run: cargo build --release
       - name: Install rpm
         run: sudo apt-get update && sudo apt-get install -y rpm
       - name: Build rpm package
         run: mise run taskwarrior-tui:package-rpm
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: taskwarrior-tui-rpm
           path: target/release/rpmbuild/RPMS/x86_64/taskwarrior-tui-*.x86_64.rpm
       - name: Releasing assets
         if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v3.0.4
+        uses: softprops/action-gh-release@v3.0.4 # zizmor: ignore[superfluous-actions]
         with:
           files: |
             target/release/rpmbuild/RPMS/x86_64/taskwarrior-tui-*.x86_64.rpm
@@ -83,15 +92,18 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   aur:
+    permissions:
+      contents: read
     name: Publish aur package
     runs-on: ubuntu-latest
     steps:
       - name: Check out Git repository
-        uses: actions/checkout@v7
-      - uses: jdx/mise-action@v5.2.9
-      - uses: Swatinem/rust-cache@v2
+        uses: actions/checkout@v7.0.1
         with:
-          shared-key: cargo-${{ runner.os }}
+          persist-credentials: false
+      - uses: jdx/mise-action@v5.2.9
+        with:
+          cache: false
       - run: cargo build --release
       - name: Build aur package
         run: mise run taskwarrior-tui:package-aur

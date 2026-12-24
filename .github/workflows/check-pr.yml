@@ -1,7 +1,7 @@
 name: Check Pull Requests
 
 on:
-  pull_request_target:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] never checks out the pull request
     types:
       - opened
       - edited
@@ -10,9 +10,7 @@ on:
       - unlabeled
   merge_group:
 
-permissions:
-  issues: write
-  pull-requests: write
+permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -20,16 +18,18 @@ concurrency:
 
 jobs:
   check-title:
+    permissions:
+      pull-requests: write
     runs-on: ubuntu-latest
     steps:
       - name: Check PR title
         if: github.event_name == 'pull_request_target'
-        uses: amannn/action-semantic-pull-request@v6
+        uses: amannn/action-semantic-pull-request@v6.1.4
         id: check_pr_title
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       # Add comment indicating we require pull request titles to follow conventional commits specification
-      - uses: marocchino/sticky-pull-request-comment@v3
+      - uses: marocchino/sticky-pull-request-comment@v3.0.5
         if: always() && (steps.check_pr_title.outputs.error_message != null)
         with:
           header: pr-title-lint-error
@@ -44,12 +44,15 @@ jobs:
 
       # Delete a previous comment when the issue has been resolved
       - if: ${{ steps.check_pr_title.outputs.error_message == null }}
-        uses: marocchino/sticky-pull-request-comment@v3
+        uses: marocchino/sticky-pull-request-comment@v3.0.5
         with:
           header: pr-title-lint-error
           delete: true
 
   check-breaking-change-label:
+    permissions:
+      issues: write
+      pull-requests: write
     if: github.event_name == 'pull_request_target'
     runs-on: ubuntu-latest
     env:
@@ -62,13 +65,13 @@ jobs:
       run: |
         pattern='^(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\(\w+\))?!:'
         # Check if pattern matches
-        if echo "${PR_TITLE}" | grep -qE "$pattern"; then
-          echo "breaking_change=true" >> $GITHUB_OUTPUT
+        if grep -qE "$pattern" <<<"${PR_TITLE}"; then
+          echo "breaking_change=true" >> "$GITHUB_OUTPUT"
         else
-          echo "breaking_change=false" >> $GITHUB_OUTPUT
+          echo "breaking_change=false" >> "$GITHUB_OUTPUT"
         fi
     - name: Sync breaking-change label
-      uses: actions/github-script@v9
+      uses: actions/github-script@v9.0.0
       env:
         BREAKING_CHANGE: ${{ steps.check_breaking_change.outputs.breaking_change }}
       with:
