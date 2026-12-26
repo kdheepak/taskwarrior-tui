@@ -94,6 +94,7 @@ impl EventLoop {
 /// Maps a crossterm event to the app's event, or None when the app ignores it.
 fn translate(event: crossterm::event::Event) -> Option<Event<KeyCode>> {
   match event {
+    crossterm::event::Event::Key(key) if key.kind == crossterm::event::KeyEventKind::Release => None,
     crossterm::event::Event::Key(key) => {
       let key = match key.code {
         Backspace => match key.modifiers {
