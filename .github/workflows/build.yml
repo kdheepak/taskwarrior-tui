@@ -121,7 +121,7 @@ jobs:
           pattern: taskwarrior-tui-*
           merge-multiple: true
       - name: Releasing assets
-        uses: softprops/action-gh-release@v3.0.6 # zizmor: ignore[superfluous-actions]
+        uses: softprops/action-gh-release@v3.1.0 # zizmor: ignore[superfluous-actions]
         with:
           files: |
             release-artifacts/*.tar.gz
