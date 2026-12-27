@@ -513,7 +513,7 @@ impl Config {
     }
   }
 
-  fn get_config(config: &str, data: &str) -> Option<String> {
+  pub fn get_config(config: &str, data: &str) -> Option<String> {
     let mut config_lines = Vec::new();
 
     for line in data.split('\n') {
