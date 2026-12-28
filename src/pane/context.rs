@@ -28,21 +28,23 @@ pub struct ContextsState {
   pub rows: Vec<ContextDetails>,
   /// Current search query typed by the user inside the popup.
   pub search: String,
+  search_name_only: bool,
 }
 
 impl ContextsState {
-  pub(crate) fn new() -> Self {
+  pub(crate) fn new(search_name_only: bool) -> Self {
     Self {
       table_state: TaskwarriorTuiTableState::default(),
       rows: vec![],
       search: String::new(),
+      search_name_only,
     }
   }
 
   /// Returns the indices into `self.rows` (after filtering to `type_ == "read"`)
   /// that match the current search query.
   /// An empty query matches everything. Matching is case-insensitive substring
-  /// on name or definition.
+  /// on the name, or also the definition unless name-only search is enabled.
   pub fn filtered_indices(&self) -> Vec<usize> {
     let query = self.search.to_lowercase();
     self
@@ -50,7 +52,8 @@ impl ContextsState {
       .iter()
       .enumerate()
       .filter(|(_, r)| {
-        r.type_ == "read" && (query.is_empty() || r.name.to_lowercase().contains(&query) || r.definition.to_lowercase().contains(&query))
+        r.type_ == "read"
+          && (query.is_empty() || r.name.to_lowercase().contains(&query) || (!self.search_name_only && r.definition.to_lowercase().contains(&query)))
       })
       .map(|(i, _)| i)
       .collect()
@@ -118,9 +121,57 @@ impl ContextsState {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::pane::report::ReportsState;
 
   fn names(rows: &[ContextDetails]) -> Vec<&str> {
     rows.iter().map(|r| r.name.as_str()).collect()
+  }
+
+  fn search_test_rows() -> Vec<ContextDetails> {
+    [
+      ("none", "", "read"),
+      ("Inbox", "+pending", "read"),
+      ("work", "-inbox", "read"),
+      ("inbox_write", "+inbox", "write"),
+    ]
+    .into_iter()
+    .map(|(name, definition, kind)| ContextDetails::new(name.into(), definition.into(), "no".into(), kind.into()))
+    .collect()
+  }
+
+  #[test]
+  fn context_menu_name_only_search() {
+    let mut contexts = ContextsState::new(true);
+    contexts.rows = search_test_rows();
+    contexts.search = "INbOx".into();
+    assert_eq!(contexts.filtered_indices(), [1]);
+
+    contexts.search.clear();
+    assert_eq!(contexts.filtered_indices(), [0, 1, 2]);
+  }
+
+  #[test]
+  fn context_menu_default_search_matches_name_and_definition() {
+    let mut contexts = ContextsState::new(false);
+    contexts.rows = search_test_rows();
+    contexts.search = "INbOx".into();
+    assert_eq!(contexts.filtered_indices(), [1, 2]);
+
+    contexts.search.clear();
+    assert_eq!(contexts.filtered_indices(), [0, 1, 2]);
+  }
+
+  #[test]
+  fn context_menu_name_only_search_leaves_report_description_matching_intact() {
+    let mut contexts = ContextsState::new(true);
+    contexts.rows = search_test_rows();
+    contexts.search = "pending".into();
+    assert!(contexts.filtered_indices().is_empty());
+
+    let mut reports = ReportsState::new();
+    reports.update_data("next", "report.next.columns description\nreport.next.description Pending tasks");
+    reports.search = "pending".into();
+    assert_eq!(reports.filtered_indices(), [0]);
   }
 
   #[test]

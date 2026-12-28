@@ -45,6 +45,7 @@ uda.taskwarrior-tui.task-report.auto-insert-double-quotes-on-log=true
 uda.taskwarrior-tui.task-report.reset-filter-on-esc=true
 uda.taskwarrior-tui.context-menu.select-on-move=false
 uda.taskwarrior-tui.context-menu.close-on-select=true
+uda.taskwarrior-tui.context-menu.search-name-only=false
 uda.taskwarrior-tui.report-menu.select-on-move=false
 uda.taskwarrior-tui.report-menu.close-on-select=true
 uda.taskwarrior-tui.tabs.change-focus-rotate=false
@@ -59,6 +60,8 @@ uda.taskwarrior-tui.style.command.error= # default: Red foreground
 See [color configuration](./colors.md) for supported color formats and additional TUI style keys such as `uda.taskwarrior-tui.style.navbar` and `uda.taskwarrior-tui.style.command`.
 
 The `uda.taskwarrior-tui.task-report.next.filter` variable defines the default view at program startup. Set this to any preconfigured report from `task reports`, or create your own report in Taskwarrior and specify its name here.
+
+Set `uda.taskwarrior-tui.context-menu.search-name-only=true` to search only context names in the context menu. By default, the search matches the name or the context definition. Search remains case-insensitive, and this option does not affect report search.
 
 ## Legacy Config Aliases
 

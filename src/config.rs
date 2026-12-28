@@ -128,6 +128,7 @@ pub struct Config {
   pub uda_task_report_date_time_vague_more_precise: bool,
   pub uda_context_menu_select_on_move: bool,
   pub uda_context_menu_close_on_select: bool,
+  pub uda_context_menu_search_name_only: bool,
   pub uda_report_menu_select_on_move: bool,
   pub uda_report_menu_close_on_select: bool,
 }
@@ -214,6 +215,7 @@ impl Config {
     let uda_task_report_prompt_on_done = Self::get_uda_task_report_prompt_on_done(data);
     let uda_context_menu_select_on_move = Self::get_uda_context_menu_select_on_move(data);
     let uda_context_menu_close_on_select = Self::get_uda_context_menu_close_on_select(data);
+    let uda_context_menu_search_name_only = Self::get_uda_context_menu_search_name_only(data);
     let uda_report_menu_select_on_move = Self::get_uda_report_menu_select_on_move(data);
     let uda_report_menu_close_on_select = Self::get_uda_report_menu_close_on_select(data);
     let uda_task_report_date_time_vague_more_precise = Self::get_uda_task_report_date_time_vague_more_precise(data);
@@ -277,6 +279,7 @@ impl Config {
       uda_task_report_prompt_on_done,
       uda_context_menu_select_on_move,
       uda_context_menu_close_on_select,
+      uda_context_menu_search_name_only,
       uda_report_menu_select_on_move,
       uda_report_menu_close_on_select,
       uda_task_report_date_time_vague_more_precise,
@@ -706,6 +709,13 @@ impl Config {
       .unwrap_or_default()
       .get_bool()
       .unwrap_or(true)
+  }
+
+  fn get_uda_context_menu_search_name_only(data: &str) -> bool {
+    Self::get_config("uda.taskwarrior-tui.context-menu.search-name-only", data)
+      .unwrap_or_default()
+      .get_bool()
+      .unwrap_or(false)
   }
 
   fn get_uda_report_menu_select_on_move(data: &str) -> bool {
@@ -1366,6 +1376,19 @@ mod tests {
       TaskInfoLocation::Auto.resolve(TaskInfoLocation::AUTO_WIDTH_THRESHOLD + 1),
       TaskInfoLocation::Right
     );
+  }
+
+  #[test]
+  fn test_context_menu_search_name_only_config_is_opt_in() {
+    let defaults = "data.location /synthetic/tasks\nrule.precedence.color tag.,project.\nuda.priority.values H,M,L,\n";
+    for (setting, enabled) in [(None, false), (Some("true"), true), (Some("no"), false), (Some("invalid"), false)] {
+      let config_data = match setting {
+        Some(value) => format!("{defaults}uda.taskwarrior-tui.context-menu.search-name-only {value}"),
+        None => defaults.into(),
+      };
+      let config = Config::new(&config_data, "next").unwrap();
+      assert_eq!(config.uda_context_menu_search_name_only, enabled);
+    }
   }
 
   #[test]
