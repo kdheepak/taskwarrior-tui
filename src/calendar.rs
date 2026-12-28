@@ -107,12 +107,7 @@ impl Widget for Calendar<'_> {
       .iter()
       .map(|i| {
         let first = NaiveDate::from_ymd_opt(year, i + 1, 1).unwrap();
-        let num_days = if self.start_on_monday {
-          first.weekday().num_days_from_monday()
-        } else {
-          first.weekday().num_days_from_sunday()
-        };
-        (first, first - Duration::days(i64::from(num_days)))
+        (first, self.first_day_shown(first))
       })
       .collect();
 
@@ -213,7 +208,7 @@ impl Widget for Calendar<'_> {
             .iter()
             .map(|i| {
               let first = NaiveDate::from_ymd_opt(self.year + new_year as i32, i + 1, 1).unwrap();
-              (first, first - Duration::days(i64::from(first.weekday().num_days_from_sunday())))
+              (first, self.first_day_shown(first))
             })
             .collect::<Vec<_>>(),
         );
@@ -233,6 +228,16 @@ impl Widget for Calendar<'_> {
 }
 
 impl<'a> Calendar<'a> {
+  /// First day of the week that contains `first`, the first day of a month.
+  fn first_day_shown(&self, first: NaiveDate) -> NaiveDate {
+    let num_days = if self.start_on_monday {
+      first.weekday().num_days_from_monday()
+    } else {
+      first.weekday().num_days_from_sunday()
+    };
+    first - Duration::days(i64::from(num_days))
+  }
+
   fn generate_month_names() -> [&'a str; 12] {
     [
       Month::January.name(),
@@ -248,5 +253,40 @@ impl<'a> Calendar<'a> {
       Month::November.name(),
       Month::December.name(),
     ]
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// Column (0 to 6) under which day 1 of each displayed January is drawn, one entry per year.
+  fn january_first_columns(year: i32, start_on_monday: bool) -> Vec<usize> {
+    let area = Rect::new(0, 0, 100, 60);
+    let mut buf = Buffer::empty(area);
+    Calendar::default()
+      .year(year)
+      .months_per_row(4)
+      .start_on_monday(start_on_monday)
+      .render(area, &mut buf);
+
+    let row = |y: u16| (0..area.width).map(|x| buf[(x, y)].symbol()).collect::<String>();
+    (0..area.height)
+      .filter_map(|y| row(y).find("January").map(|_| y))
+      .map(|y| {
+        let left = row(y + 1).find(if start_on_monday { "Mo" } else { "Su" }).unwrap();
+        (row(y + 2)[left..].find(" 1").unwrap()) / 3
+      })
+      .collect()
+  }
+
+  #[test]
+  fn test_calendar_next_year_uses_first_day_of_week() {
+    // 1 January 2027 is a Friday, 1 January 2028 a Saturday.
+    assert_eq!(january_first_columns(2027, false), [5, 6]);
+    assert_eq!(january_first_columns(2027, true), [4, 5]);
+    // 1 January 2023 is a Sunday: the last column when weeks start on Monday.
+    assert_eq!(january_first_columns(2022, false), [6, 0]);
+    assert_eq!(january_first_columns(2022, true), [5, 6]);
   }
 }
