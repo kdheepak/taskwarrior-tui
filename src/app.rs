@@ -1,39 +1,31 @@
 use std::{
-  borrow::Borrow,
-  cmp::Ordering,
   collections::{HashMap, HashSet},
   convert::TryInto,
   fs, io,
-  io::{Read, Write},
   path::Path,
-  sync::{Arc, Mutex, mpsc},
-  time::{Duration, Instant, SystemTime},
+  time::{Duration, SystemTime},
 };
 
 use anyhow::{Context as AnyhowContext, Result, anyhow};
-use chrono::{DateTime, Datelike, FixedOffset, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike};
+use chrono::{Datelike, Local, NaiveDateTime};
 use crossterm::{
   event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture},
   execute,
-  style::style,
   terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
-use futures::SinkExt;
-use log::{Level, LevelFilter, debug, error, info, log_enabled, trace, warn};
+use log::{debug, info, trace};
 use ratatui::{
   Frame, Terminal,
-  backend::{Backend, CrosstermBackend},
-  layout::{Alignment, Constraint, Direction, Layout, Margin, Position, Rect},
+  backend::CrosstermBackend,
+  layout::{Constraint, Direction, Layout, Margin, Position, Rect},
   style::{Color, Modifier, Style},
-  symbols::bar::FULL,
   text::{Line, Span, Text},
-  widgets::{Block, BorderType, Borders, Clear, Gauge, LineGauge, List, ListItem, Paragraph, Tabs, Wrap},
+  widgets::{Block, BorderType, Borders, Clear, LineGauge, List, ListItem, Paragraph, Tabs, Wrap},
 };
 use regex::Regex;
-use rustyline::{At, Editor, Word, history::SearchDirection as HistoryDirection, line_buffer::LineBuffer};
+use rustyline::{At, Word, history::SearchDirection as HistoryDirection, line_buffer::LineBuffer};
 use std::sync::LazyLock;
-use task_hookrs::{date::Date, import::import, project::Project, status::TaskStatus, task::Task, uda::UDAValue};
-use unicode_segmentation::{Graphemes, UnicodeSegmentation};
+use task_hookrs::{date::Date, import::import, status::TaskStatus, task::Task, uda::UDAValue};
 use unicode_width::UnicodeWidthStr;
 use uuid::Uuid;
 use versions::Versioning;
@@ -48,21 +40,15 @@ use crate::{
   help::Help,
   history::HistoryContext,
   keyconfig::KeyConfig,
-  pane::{
-    Pane,
-    context::{ContextDetails, ContextsState},
-    project::ProjectsState,
-    report::ReportsState,
-  },
+  pane::{Pane, context::ContextsState, project::ProjectsState, report::ReportsState},
   scrollbar::Scrollbar,
   table::{Row, Table, TableMode, TaskwarriorTuiTableState},
   task_report::TaskReportTable,
-  ui, utils,
+  utils,
 };
 
 const MAX_LINE: usize = 4096;
 
-static START_TIME: LazyLock<Instant> = LazyLock::new(Instant::now);
 static TASKWARRIOR_VERSION_SUPPORTED: LazyLock<Versioning> = LazyLock::new(|| Versioning::new("3.0.0").unwrap());
 
 #[derive(Debug)]
@@ -153,6 +139,7 @@ pub struct TaskwarriorTui {
   pub current_selection: usize,
   pub current_selection_uuid: Option<Uuid>,
   pub current_selection_id: Option<u64>,
+  pub selection_follow: bool,
   pub task_report_table: TaskReportTable,
   pub calendar_year: i32,
   pub mode: Mode,
@@ -245,6 +232,7 @@ impl TaskwarriorTui {
       current_selection: 0,
       current_selection_uuid: None,
       current_selection_id: None,
+      selection_follow: true,
       current_context_filter: "".to_string(),
       current_context: "".to_string(),
       command: LineBuffer::with_capacity(MAX_LINE),
@@ -368,7 +356,11 @@ impl TaskwarriorTui {
   pub async fn run(&mut self, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> Result<()> {
     loop {
       if self.requires_redraw {
-        terminal.clear()?;
+        // `Terminal::clear` queries the cursor position, which reads from crossterm's shared event
+        // reader and times out when the event loop task is polling it. `resize` clears the
+        // viewport and resets the back buffer without that query.
+        let size = terminal.size()?;
+        terminal.resize(ratatui::layout::Rect::new(0, 0, size.width, size.height))?;
         self.requires_redraw = false;
       }
       terminal.draw(|f| self.draw(f))?;
@@ -382,6 +374,15 @@ impl TaskwarriorTui {
           Event::Paste(paste) => {
             debug!("Received paste of {} bytes", paste.len());
             self.handle_paste(&paste);
+          }
+          Event::Resize => {
+            debug!("Resize event");
+            // resize() clears the screen and resets the back buffer, so the next
+            // draw repaints every cell. terminal.clear() would do the same, but it
+            // first queries the cursor position, and that query times out while
+            // the event stream is reading stdin.
+            let size = terminal.size()?;
+            terminal.resize(Rect::new(0, 0, size.width, size.height))?;
           }
           Event::Tick => {
             debug!("Tick event");
@@ -528,14 +529,6 @@ impl TaskwarriorTui {
     f.render_widget(Paragraph::new(Text::from(context)).block(navbar_block), rects[1]);
   }
 
-  pub fn draw_debug(&mut self, f: &mut Frame) {
-    let area = centered_rect(50, 50, f.area());
-    f.render_widget(Clear, area);
-    let t = format!("{}", self.current_selection);
-    let p = Paragraph::new(Text::from(t)).block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded));
-    f.render_widget(p, area);
-  }
-
   pub fn draw_projects(&mut self, f: &mut Frame, rect: Rect) {
     let data = self.projects.data.clone();
     let p = Paragraph::new(Text::from(&data[..]));
@@ -546,6 +539,7 @@ impl TaskwarriorTui {
     let output = std::process::Command::new(&self.task_exe)
       .arg("rc.color=off")
       .arg("rc._forcecolor=off")
+      .arg("rc.fontunderline=off")
       .arg("rc.verbose=nothing")
       .arg(format!("rc.defaultwidth={}", self.terminal_width))
       .arg("timesheet")
@@ -642,23 +636,6 @@ impl TaskwarriorTui {
   pub fn draw_timesheet(&mut self, f: &mut Frame, rect: Rect) {
     let p = Paragraph::new(Text::from(self.styled_timesheet_lines())).scroll((self.timesheet_scroll, 0));
     f.render_widget(p, rect);
-  }
-
-  fn style_for_project(&self, project: &[String]) -> Style {
-    let virtual_tag_names_in_precedence = &self.config.rule_precedence_color;
-    let mut style = Style::default();
-    for tag_name in virtual_tag_names_in_precedence.iter().rev() {
-      if tag_name.as_str() == "project." {
-        let s = self
-          .config
-          .color
-          .get(&format!("color.project.{}", project[0]))
-          .copied()
-          .unwrap_or_default();
-        style = style.patch(s);
-      }
-    }
-    style
   }
 
   pub fn draw_calendar(&mut self, f: &mut Frame, layout: Rect) {
@@ -781,17 +758,11 @@ impl TaskwarriorTui {
           .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).title(title))
           .wrap(Wrap { trim: true });
         f.render_widget(p, rect);
-        // draw error pop up
-        let rects = Layout::default()
-          .direction(Direction::Vertical)
-          .constraints([Constraint::Min(0)].as_ref())
-          .split(f.area());
       }
       Action::Report => {
         // reset error when entering Action::Report
         self.previous_mode = None;
         self.error = None;
-        let position = Self::get_position(&self.command);
         self.draw_command(
           f,
           rects[1],
@@ -1415,7 +1386,7 @@ impl TaskwarriorTui {
       return;
     }
     let selected = self.current_selection;
-    let task_id = self.tasks[selected].id().unwrap_or_default();
+    let _task_id = self.tasks[selected].id().unwrap_or_default();
     let task_uuid = *self.tasks[selected].uuid();
 
     let data = match self.task_details.get(&task_uuid) {
@@ -1440,6 +1411,7 @@ impl TaskwarriorTui {
     self.task_details_scroll = self.task_details_scroll.saturating_add(1);
   }
 
+  #[cfg(test)]
   fn task_by_index(&self, i: usize) -> Option<Task> {
     let tasks = &self.tasks;
     if i >= tasks.len() { None } else { Some(tasks[i].clone()) }
@@ -1550,7 +1522,7 @@ impl TaskwarriorTui {
         break;
       }
     }
-    for (i, header) in headers.iter().enumerate() {
+    for (i, _header) in headers.iter().enumerate() {
       if i == 0 {
         // always give ID a couple of extra for indicator
         widths[i] += self.config.uda_selection_indicator.as_str().width();
@@ -1561,7 +1533,8 @@ impl TaskwarriorTui {
     }
 
     // now start trimming
-    while (widths.iter().sum::<usize>() as u16) >= maximum_column_width - (headers.len()) as u16 {
+    let trim_target = maximum_column_width.saturating_sub(headers.len() as u16) as usize;
+    while widths.iter().sum::<usize>() >= trim_target {
       let index = widths.iter().position(|i| i == widths.iter().max().unwrap_or(&0)).unwrap_or_default();
       if widths[index] == 1 {
         break;
@@ -1663,12 +1636,14 @@ impl TaskwarriorTui {
     if force || self.dirty || self.tasks_changed_since(self.last_export).unwrap_or(true) {
       self.get_context()?;
       let task_uuids = self.selected_task_uuids();
-      if self.current_selection_uuid.is_none()
+      if self.selection_follow
+        && self.current_selection_uuid.is_none()
         && self.current_selection_id.is_none()
         && let [uuid] = task_uuids.as_slice()
       {
         self.current_selection_uuid = Some(*uuid);
       }
+      self.selection_follow = true;
 
       self.task_report_table.export_headers(None, &self.report, &self.task_exe)?;
       self.export_tasks()?;
@@ -2169,6 +2144,7 @@ impl TaskwarriorTui {
       .arg("rc.json.array=on")
       .arg("rc.confirmation=off")
       .arg("rc.json.depends.array=on")
+      .arg("rc.defaultheight=0")
       .arg("rc.color=off")
       .arg("rc._forcecolor=off");
     // .arg("rc.verbose:override=false");
@@ -2202,7 +2178,7 @@ impl TaskwarriorTui {
         }
       }
     } else {
-      self.error = Some(format!("Cannot run `{:?}` - ({}) error:\n{}", &task, output.status, error));
+      self.error = Some(format!("Cannot run `{:?}` - ({}) error:\n{}", task, output.status, error));
     }
 
     Ok(())
@@ -2215,6 +2191,7 @@ impl TaskwarriorTui {
       .arg("rc.json.array=on")
       .arg("rc.confirmation=off")
       .arg("rc.json.depends.array=on")
+      .arg("rc.defaultheight=0")
       .arg("rc.color=off")
       .arg("rc._forcecolor=off");
     // .arg("rc.verbose:override=false");
@@ -2266,7 +2243,7 @@ impl TaskwarriorTui {
         }
       }
     } else {
-      self.error = Some(format!("Cannot run `{:?}` - ({}) error:\n{}", &task, output.status, error));
+      self.error = Some(format!("Cannot run `{:?}` - ({}) error:\n{}", task, output.status, error));
     }
 
     Ok(())
@@ -2284,7 +2261,7 @@ impl TaskwarriorTui {
       if self.tasks.is_empty() {
         break;
       }
-      let task_id = self.tasks[s].id().unwrap_or_default();
+      let _task_id = self.tasks[s].id().unwrap_or_default();
       let task_uuid = *self.tasks[s].uuid();
       task_uuids.push(task_uuid);
     }
@@ -2340,22 +2317,11 @@ impl TaskwarriorTui {
 
   pub fn task_log(&mut self) -> Result<(), String> {
     let mut command = std::process::Command::new(&self.task_exe);
-
     command.arg("log");
 
     let shell = self.command.as_str();
-
     match shlex::split(shell) {
-      Some(cmd) => {
-        for s in cmd {
-          command.arg(&s);
-        }
-        let output = command.output();
-        match output {
-          Ok(_) => Ok(()),
-          Err(_) => Err(format!("Cannot run `task log {}`. Check documentation for more information", shell)),
-        }
-      }
+      Some(args) => Self::run_task_command(command.args(args)).map(|_| ()),
       None => Err(format!("Unable to run `{:?}`: shlex::split(`{}`) failed.", command, shell)),
     }
   }
@@ -2441,8 +2407,8 @@ impl TaskwarriorTui {
       None => Err(format!("Unable to run shortcut number {}: shlex::split(`{}`) failed.", s, shell)),
     };
 
-    if let [uuid] = task_uuids.as_slice() {
-      self.current_selection_uuid = Some(*uuid);
+    if !self.config.uda_task_report_jump_to_task_on_modify {
+      self.selection_follow = false;
     }
 
     self.resume_tui().await.unwrap();
@@ -2456,44 +2422,20 @@ impl TaskwarriorTui {
     }
 
     let task_uuids = self.selected_task_uuids();
-
-    let mut command = std::process::Command::new(&self.task_exe);
-    command.arg("rc.bulk=0");
-    command.arg("rc.confirmation=off");
-    command.arg("rc.dependency.confirmation=off");
-    command.arg("rc.recurrence.confirmation=off");
+    let mut command = self.noninteractive_task_command();
     for task_uuid in &task_uuids {
       command.arg(task_uuid.to_string());
     }
     command.arg("modify");
 
     let shell = self.modify.as_str();
-
     let r = match shlex::split(shell) {
-      Some(cmd) => {
-        for s in cmd {
-          command.arg(&s);
-        }
-        let output = command.output();
-        match output {
-          Ok(o) => {
-            if o.status.success() {
-              Ok(())
-            } else {
-              Err(format!("Modify failed. {}", String::from_utf8_lossy(&o.stdout)))
-            }
-          }
-          Err(_) => Err(format!(
-            "Cannot run `task {:?} modify {}`. Check documentation for more information",
-            task_uuids, shell,
-          )),
-        }
-      }
+      Some(args) => Self::run_task_command(command.args(args)).map(|_| ()),
       None => Err(format!("Cannot shlex split `{}`", shell)),
     };
 
-    if let [uuid] = task_uuids.as_slice() {
-      self.current_selection_uuid = Some(*uuid);
+    if !self.config.uda_task_report_jump_to_task_on_modify {
+      self.selection_follow = false;
     }
 
     r
@@ -2505,40 +2447,15 @@ impl TaskwarriorTui {
     }
 
     let task_uuids = self.selected_task_uuids();
-
-    let mut command = std::process::Command::new(&self.task_exe);
-    command.arg("rc.bulk=0");
-    command.arg("rc.confirmation=off");
-    command.arg("rc.dependency.confirmation=off");
-    command.arg("rc.recurrence.confirmation=off");
+    let mut command = self.noninteractive_task_command();
     for task_uuid in &task_uuids {
       command.arg(task_uuid.to_string());
     }
     command.arg("annotate");
 
     let shell = self.command.as_str();
-
     let r = match shlex::split(shell) {
-      Some(cmd) => {
-        for s in cmd {
-          command.arg(&s);
-        }
-        let output = command.output();
-        match output {
-          Ok(o) => {
-            if o.status.success() {
-              Ok(())
-            } else {
-              Err(format!("Annotate failed. {}", String::from_utf8_lossy(&o.stdout)))
-            }
-          }
-          Err(_) => Err(format!(
-            "Cannot run `task {} annotate {}`. Check documentation for more information",
-            task_uuids.iter().map(ToString::to_string).collect::<Vec<String>>().join(" "),
-            shell
-          )),
-        }
-      }
+      Some(args) => Self::run_task_command(command.args(args)).map(|_| ()),
       None => Err(format!("Cannot shlex split `{}`", shell)),
     };
 
@@ -2553,57 +2470,38 @@ impl TaskwarriorTui {
     command.arg("add");
 
     let shell = self.command.as_str();
-
     match shlex::split(shell) {
-      Some(cmd) => {
-        for s in cmd {
-          command.arg(&s);
+      Some(args) => {
+        let output = Self::run_task_command(command.args(args))?;
+        let data = String::from_utf8_lossy(&output.stdout);
+        let re = Regex::new(r"^Created task (?P<task_id>\d+).\n$").unwrap();
+        if self.config.uda_task_report_jump_to_task_on_add
+          && let Some(caps) = re.captures(&data)
+        {
+          self.current_selection_id = Some(caps["task_id"].parse::<u64>().unwrap_or_default());
         }
-        let output = command.output();
-        match output {
-          Ok(output) => {
-            if output.status.code() == Some(0) {
-              let data = String::from_utf8_lossy(&output.stdout);
-              let re = Regex::new(r"^Created task (?P<task_id>\d+).\n$").unwrap();
-              if self.config.uda_task_report_jump_to_task_on_add
-                && let Some(caps) = re.captures(&data)
-              {
-                self.current_selection_id = Some(caps["task_id"].parse::<u64>().unwrap_or_default());
-              }
-              Ok(())
-            } else {
-              Err(format!("Error: {}", String::from_utf8_lossy(&output.stderr)))
-            }
-          }
-          Err(e) => Err(format!("Cannot run `{:?}`: {}", command, e)),
-        }
+        Ok(())
       }
       None => Err(format!("Unable to run `{:?}`: shlex::split(`{}`) failed.", command, shell)),
     }
   }
 
   pub fn task_virtual_tags(task_uuid: Uuid, task_exe: &str) -> Result<String, String> {
-    let output = std::process::Command::new(task_exe).arg(format!("{}", task_uuid)).output();
-
-    match output {
-      Ok(output) => {
-        let data = String::from_utf8_lossy(&output.stdout);
-        for line in data.split('\n') {
-          for prefix in &["Virtual tags", "Virtual"] {
-            if line.starts_with(prefix) {
-              let line = line.to_string();
-              let line = line.replace(prefix, "");
-              return Ok(line);
-            }
-          }
+    let output = Self::run_task_command(std::process::Command::new(task_exe).arg(task_uuid.to_string()))?;
+    let data = String::from_utf8_lossy(&output.stdout);
+    for line in data.split('\n') {
+      for prefix in &["Virtual tags", "Virtual"] {
+        if line.starts_with(prefix) {
+          let line = line.to_string();
+          let line = line.replace(prefix, "");
+          return Ok(line);
         }
-        Err(format!(
-          "Cannot find any tags for `task {}`. Check documentation for more information",
-          task_uuid
-        ))
       }
-      Err(_) => Err(format!("Cannot run `task {}`. Check documentation for more information", task_uuid)),
     }
+    Err(format!(
+      "Cannot find any tags for `task {}`. Check documentation for more information",
+      task_uuid
+    ))
   }
 
   pub fn task_start_stop(&mut self) -> Result<(), String> {
@@ -2615,22 +2513,13 @@ impl TaskwarriorTui {
 
     for task_uuid in &task_uuids {
       let mut command = "start";
-      for tag in TaskwarriorTui::task_virtual_tags(*task_uuid, &self.task_exe)
-        .unwrap_or_default()
-        .split(' ')
-      {
+      for tag in TaskwarriorTui::task_virtual_tags(*task_uuid, &self.task_exe)?.split(' ') {
         if tag == "ACTIVE" {
           command = "stop";
         }
       }
 
-      let output = std::process::Command::new(&self.task_exe)
-        .arg(task_uuid.to_string())
-        .arg(command)
-        .output();
-      if output.is_err() {
-        return Err(format!("Error running `task {}` for task `{}`.", command, task_uuid));
-      }
+      Self::run_task_command(std::process::Command::new(&self.task_exe).arg(task_uuid.to_string()).arg(command))?;
     }
 
     if let [uuid] = task_uuids.as_slice() {
@@ -2659,15 +2548,12 @@ impl TaskwarriorTui {
           }
         }
 
-        let output = std::process::Command::new(&self.task_exe)
-          .arg(task_uuid.to_string())
-          .arg("modify")
-          .arg(tag_to_set)
-          .output();
-
-        if output.is_err() {
-          return Err(format!("Error running `task modify {}` for task `{}`.", tag_to_set, task_uuid,));
-        }
+        Self::run_task_command(
+          std::process::Command::new(&self.task_exe)
+            .arg(task_uuid.to_string())
+            .arg("modify")
+            .arg(tag_to_set),
+        )?;
       }
     }
 
@@ -2678,62 +2564,51 @@ impl TaskwarriorTui {
     Ok(())
   }
 
-  pub fn task_delete(&mut self) -> Result<(), String> {
+  fn run_task_command(cmd: &mut std::process::Command) -> Result<std::process::Output, String> {
+    let output = cmd.output().map_err(|err| format!("Cannot run `{cmd:?}`: {err}"))?;
+    if output.status.success() {
+      return Ok(output);
+    }
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let detail = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
+    Err(format!("Command `{cmd:?}` failed ({status}): {detail}", status = output.status))
+  }
+
+  fn noninteractive_task_command(&self) -> std::process::Command {
+    let mut command = std::process::Command::new(&self.task_exe);
+    command
+      .arg("rc.bulk=0")
+      .arg("rc.confirmation=off")
+      .arg("rc.dependency.confirmation=off")
+      .arg("rc.recurrence.confirmation=off");
+    command
+  }
+
+  fn task_selected_command(&mut self, operation: &str) -> Result<(), String> {
     if self.tasks.is_empty() {
       return Ok(());
     }
 
     let task_uuids = self.selected_task_uuids();
-
-    let mut cmd = std::process::Command::new(&self.task_exe);
-    cmd
-      .arg("rc.bulk=0")
-      .arg("rc.confirmation=off")
-      .arg("rc.dependency.confirmation=off")
-      .arg("rc.recurrence.confirmation=off");
+    let mut cmd = self.noninteractive_task_command();
     for task_uuid in &task_uuids {
       cmd.arg(task_uuid.to_string());
     }
-    cmd.arg("delete");
-    let output = cmd.output();
-    let r = match output {
-      Ok(_) => Ok(()),
-      Err(_) => Err(format!(
-        "Cannot run `task delete` for tasks `{}`. Check documentation for more information",
-        task_uuids.iter().map(ToString::to_string).collect::<Vec<String>>().join(" ")
-      )),
-    };
+    cmd.arg(operation);
+    Self::run_task_command(&mut cmd)?;
     self.current_selection_uuid = None;
     self.current_selection_id = None;
-    r
+    Ok(())
+  }
+
+  pub fn task_delete(&mut self) -> Result<(), String> {
+    self.task_selected_command("delete")
   }
 
   pub fn task_done(&mut self) -> Result<(), String> {
-    if self.tasks.is_empty() {
-      return Ok(());
-    }
-    let task_uuids = self.selected_task_uuids();
-    let mut cmd = std::process::Command::new(&self.task_exe);
-    cmd
-      .arg("rc.bulk=0")
-      .arg("rc.confirmation=off")
-      .arg("rc.dependency.confirmation=off")
-      .arg("rc.recurrence.confirmation=off");
-    for task_uuid in &task_uuids {
-      cmd.arg(task_uuid.to_string());
-    }
-    cmd.arg("done");
-    let output = cmd.output();
-    let r = match output {
-      Ok(_) => Ok(()),
-      Err(_) => Err(format!(
-        "Cannot run `task done` for task `{}`. Check documentation for more information",
-        task_uuids.iter().map(ToString::to_string).collect::<Vec<String>>().join(" ")
-      )),
-    };
-    self.current_selection_uuid = None;
-    self.current_selection_id = None;
-    r
+    self.task_selected_command("done")
   }
 
   pub fn task_priority(&mut self, priority: &str) -> Result<(), String> {
@@ -2743,46 +2618,27 @@ impl TaskwarriorTui {
     let mut priority_arg = String::from("priority:");
     priority_arg.push_str(priority);
     let task_uuids = self.selected_task_uuids();
-    let mut cmd = std::process::Command::new(&self.task_exe);
-    cmd
-      .arg("rc.bulk=0")
-      .arg("rc.confirmation=off")
-      .arg("rc.dependency.confirmation=off")
-      .arg("rc.recurrence.confirmation=off")
-      .arg("modify")
-      .arg(&priority_arg);
+    let mut cmd = self.noninteractive_task_command();
+    cmd.arg("modify").arg(&priority_arg);
     for task_uuid in &task_uuids {
       cmd.arg(task_uuid.to_string());
     }
-    let output = cmd.output();
-    let r = match output {
-      Ok(_) => Ok(()),
-      Err(_) => Err(format!(
-        "Cannot run `task modify priority` for task `{}`. Check documentation for more information",
-        task_uuids.iter().map(ToString::to_string).collect::<Vec<String>>().join(" ")
-      )),
-    };
+    Self::run_task_command(&mut cmd)?;
     self.current_selection_uuid = None;
     self.current_selection_id = None;
-    r
+    Ok(())
   }
 
   pub fn task_undo(&mut self) -> Result<(), String> {
-    let output = std::process::Command::new(&self.task_exe).arg("rc.confirmation=off").arg("undo").output();
-
-    match output {
-      Ok(output) => {
-        let data = String::from_utf8_lossy(&output.stdout);
-        let re = Regex::new(r"(?P<task_uuid>[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12})").unwrap();
-        if let Some(caps) = re.captures(&data)
-          && let Ok(uuid) = Uuid::parse_str(&caps["task_uuid"])
-        {
-          self.current_selection_uuid = Some(uuid);
-        }
-        Ok(())
-      }
-      Err(_) => Err("Cannot run `task undo`. Check documentation for more information".to_string()),
+    let output = Self::run_task_command(std::process::Command::new(&self.task_exe).arg("rc.confirmation=off").arg("undo"))?;
+    let data = String::from_utf8_lossy(&output.stdout);
+    let re = Regex::new(r"(?P<task_uuid>[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12})").unwrap();
+    if let Some(caps) = re.captures(&data)
+      && let Ok(uuid) = Uuid::parse_str(&caps["task_uuid"])
+    {
+      self.current_selection_uuid = Some(uuid);
     }
+    Ok(())
   }
 
   pub fn task_duplicate(&mut self) -> Result<(), String> {
@@ -2791,36 +2647,16 @@ impl TaskwarriorTui {
     }
 
     let task_uuids = self.selected_task_uuids();
-
-    let mut command = std::process::Command::new(&self.task_exe);
-    command.arg("rc.bulk=0");
-    command.arg("rc.confirmation=off");
-    command.arg("rc.dependency.confirmation=off");
-    command.arg("rc.recurrence.confirmation=off");
+    let mut command = self.noninteractive_task_command();
     for task_uuid in &task_uuids {
       command.arg(task_uuid.to_string());
     }
     command.arg("duplicate");
 
-    let output = command.output();
-    let r = match output {
-      Ok(o) => {
-        if o.status.success() {
-          Ok(())
-        } else {
-          Err(format!("Modify failed. {}", String::from_utf8_lossy(&o.stdout)))
-        }
-      }
-      Err(_) => Err(format!(
-        "Cannot run `task {:?} duplicate`. Check documentation for more information",
-        task_uuids,
-      )),
-    };
-
+    let r = Self::run_task_command(&mut command).map(|_| ());
     if let [uuid] = task_uuids.as_slice() {
       self.current_selection_uuid = Some(*uuid);
     }
-
     r
   }
 
@@ -2832,7 +2668,7 @@ impl TaskwarriorTui {
     self.pause_tui().await.unwrap();
 
     let selected = self.current_selection;
-    let task_id = self.tasks[selected].id().unwrap_or_default();
+    let _task_id = self.tasks[selected].id().unwrap_or_default();
     let task_uuid = *self.tasks[selected].uuid();
 
     let r = std::process::Command::new(&self.task_exe)
@@ -2951,7 +2787,6 @@ impl TaskwarriorTui {
       }
       if task.recur().is_some() {
         add_tag(task, "RECURRING".to_string());
-        let r = task.recur().unwrap();
       }
       if let Some(d) = task.due() {
         let status = task.status();
@@ -3002,7 +2837,7 @@ impl TaskwarriorTui {
   pub fn toggle_mark(&mut self) {
     if !self.tasks.is_empty() {
       let selected = self.current_selection;
-      let task_id = self.tasks[selected].id().unwrap_or_default();
+      let _task_id = self.tasks[selected].id().unwrap_or_default();
       let task_uuid = *self.tasks[selected].uuid();
 
       if !self.marked.insert(task_uuid) {
@@ -4399,7 +4234,7 @@ impl TaskwarriorTui {
         if let Some(tags) = task.tags() {
           for tag in tags {
             if !virtual_tags.contains(tag) {
-              self.completion_list.insert(("+".to_string(), format!("+{}", &tag)));
+              self.completion_list.insert(("+".to_string(), format!("+{}", tag)));
             }
           }
         }
@@ -4407,7 +4242,7 @@ impl TaskwarriorTui {
       for task in tasks {
         if let Some(project) = task.project() {
           let p = if project.contains(' ') {
-            format!(r#""{}""#, &project)
+            format!(r#""{}""#, project)
           } else {
             project.to_string()
           };
@@ -4542,22 +4377,25 @@ pub fn remove_tag(task: &mut Task, tag: &str) {
 #[allow(clippy::single_char_pattern)]
 mod tests {
   use std::{
-    ffi::OsStr,
     fmt::Write,
     fs::File,
-    io,
+    io::Read,
     path::{Path, PathBuf},
   };
 
-  use ratatui::{backend::TestBackend, buffer::Buffer};
+  use chrono::{DateTime, TimeZone, Timelike};
+  use ratatui::{
+    backend::{Backend, TestBackend},
+    buffer::Buffer,
+  };
+  use unicode_segmentation::UnicodeSegmentation;
 
   use super::*;
 
   fn get_taskdata_path() -> PathBuf {
     let taskdata_env_var = std::env::var("TASKDATA").expect("TASKDATA environment variable not set.");
-    let taskdata_path = Path::new(&taskdata_env_var).to_owned();
 
-    taskdata_path
+    Path::new(&taskdata_env_var).to_owned()
   }
 
   fn task_exe() -> String {
@@ -4600,6 +4438,468 @@ mod tests {
       view.push('\n');
     }
     view
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn test_run_task_command_checks_exit_status() {
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", "printf 'normal output'; printf 'warning' >&2; exit 0"]);
+    let output = TaskwarriorTui::run_task_command(&mut command).unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"normal output");
+    assert_eq!(output.stderr, b"warning");
+
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", "printf 'ignored stdout'; printf 'hook rejected operation' >&2; exit 7"]);
+    let error = TaskwarriorTui::run_task_command(&mut command).unwrap_err();
+    assert!(error.ends_with("failed (exit status: 7): hook rejected operation"), "{error}");
+
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", "printf 'failure on stdout'; exit 1"]);
+    let error = TaskwarriorTui::run_task_command(&mut command).unwrap_err();
+    assert!(error.ends_with("failed (exit status: 1): failure on stdout"), "{error}");
+  }
+
+  #[test]
+  fn test_run_task_command_reports_launch_error() {
+    let missing_executable = std::env::temp_dir()
+      .join(format!("taskwarrior-tui-missing-{}", std::process::id()))
+      .join("task");
+    let expected_error = std::process::Command::new(&missing_executable).output().unwrap_err();
+    let error = TaskwarriorTui::run_task_command(&mut std::process::Command::new(&missing_executable)).unwrap_err();
+    assert!(error.contains(&missing_executable.display().to_string()), "{error}");
+    assert!(error.contains(&expected_error.to_string()), "{error}");
+  }
+
+  #[cfg(unix)]
+  async fn test_selected_commands_preserve_selection_on_failure() {
+    let mut app = TaskwarriorTui::new("next", false).await.unwrap();
+    assert!(!app.tasks.is_empty());
+    let uuid = *app.tasks[0].uuid();
+    let id = app.tasks[0].id();
+    let original_tasks = app.tasks.len();
+
+    for operation in [TaskwarriorTui::task_done, TaskwarriorTui::task_delete] {
+      for executable in ["/usr/bin/false", "/nonexistent/taskwarrior-tui/task"] {
+        app.task_exe = executable.to_string();
+        app.current_selection_uuid = Some(uuid);
+        app.current_selection_id = id;
+        let error = operation(&mut app).unwrap_err();
+        assert!(error.contains(executable), "{error}");
+        assert!(error.contains(&uuid.to_string()), "{error}");
+        assert_eq!(app.current_selection_uuid, Some(uuid));
+        assert_eq!(app.current_selection_id, id);
+        assert_eq!(app.tasks.len(), original_tasks);
+      }
+
+      app.task_exe = "/usr/bin/true".to_string();
+      operation(&mut app).unwrap();
+      assert_eq!(app.current_selection_uuid, None);
+      assert_eq!(app.current_selection_id, None);
+    }
+
+    app.tasks.clear();
+    app.task_exe = "/nonexistent/taskwarrior-tui/task".to_string();
+    app.current_selection_uuid = Some(uuid);
+    app.current_selection_id = id;
+    app.task_done().unwrap();
+    app.task_delete().unwrap();
+    assert_eq!(app.current_selection_uuid, Some(uuid));
+    assert_eq!(app.current_selection_id, id);
+  }
+
+  #[cfg(unix)]
+  struct TaskCommandStub {
+    dir: PathBuf,
+  }
+
+  #[cfg(unix)]
+  impl TaskCommandStub {
+    fn new(body: &str) -> Self {
+      use std::{
+        os::unix::fs::PermissionsExt,
+        sync::atomic::{AtomicUsize, Ordering},
+      };
+
+      static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+      let dir = loop {
+        let dir = std::env::temp_dir().join(format!(
+          "taskwarrior-tui-command-{}-{}",
+          std::process::id(),
+          NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        match fs::create_dir(&dir) {
+          Ok(()) => break dir,
+          Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+          Err(error) => panic!("{error}"),
+        }
+      };
+      let stub = Self { dir };
+      let script = format!(
+        "#!/bin/sh\nset -eu\ndir=${{0%/*}}\ncall=0\nif [ -f \"$dir/count\" ]; then read -r call < \"$dir/count\"; fi\ncall=$((call + 1))\nprintf '%s\\n' \"$call\" > \"$dir/count\"\nprintf '%s\\000' \"$@\" > \"$dir/args-$call\"\n{body}\n"
+      );
+      fs::write(stub.executable(), script).unwrap();
+      fs::set_permissions(stub.executable(), fs::Permissions::from_mode(0o700)).unwrap();
+      stub
+    }
+
+    fn output(stdout: &str, stderr: &str, status: i32) -> Self {
+      let stub = Self::new(&format!("cat \"$dir/stdout\"\ncat \"$dir/stderr\" >&2\nexit {status}"));
+      fs::write(stub.dir.join("stdout"), stdout).unwrap();
+      fs::write(stub.dir.join("stderr"), stderr).unwrap();
+      stub
+    }
+
+    fn executable(&self) -> String {
+      self.dir.join("task").to_str().unwrap().to_owned()
+    }
+
+    fn calls(&self) -> Vec<Vec<String>> {
+      if !self.dir.join("count").exists() {
+        return vec![];
+      }
+      let count = fs::read_to_string(self.dir.join("count")).unwrap().trim().parse::<usize>().unwrap();
+      (1..=count)
+        .map(|call| {
+          fs::read_to_string(self.dir.join(format!("args-{call}")))
+            .unwrap()
+            .split_terminator('\0')
+            .map(str::to_owned)
+            .collect()
+        })
+        .collect()
+    }
+  }
+
+  #[cfg(unix)]
+  impl Drop for TaskCommandStub {
+    fn drop(&mut self) {
+      let _ = fs::remove_dir_all(&self.dir);
+    }
+  }
+
+  #[cfg(unix)]
+  async fn test_mutation_commands_check_failures() {
+    type Mutation = fn(&mut TaskwarriorTui) -> Result<(), String>;
+    let operations: [(&str, Mutation); 9] = [
+      ("priority", |app| app.task_priority("H")),
+      ("quick_tag", TaskwarriorTui::task_quick_tag),
+      ("start_stop", TaskwarriorTui::task_start_stop),
+      ("add", TaskwarriorTui::task_add),
+      ("modify", TaskwarriorTui::task_modify),
+      ("annotate", TaskwarriorTui::task_annotate),
+      ("log", TaskwarriorTui::task_log),
+      ("duplicate", TaskwarriorTui::task_duplicate),
+      ("undo", TaskwarriorTui::task_undo),
+    ];
+    let mut app = TaskwarriorTui::new("next", false).await.unwrap();
+    assert!(app.tasks.len() >= 3);
+    app.current_selection = 0;
+    let uuid = *app.tasks[0].uuid();
+    let hint = *app.tasks[1].uuid();
+    let task_count = app.tasks.len();
+    app.tasks[0].set_tags(Some(vec!["existing".to_owned()]));
+    app.command.update("'quoted description' project:work", 0, &mut app.changes);
+    app.modify.update("'quoted description' project:work", 0, &mut app.changes);
+    app.config.uda_task_report_jump_to_task_on_modify = false;
+
+    for (name, operation) in operations {
+      let stub = TaskCommandStub::new(
+        "if [ \"$#\" -eq 1 ]; then printf 'Virtual tags PENDING\\n'; exit 0; fi\nprintf 'ignored stdout\\n'\nprintf 'hook rejected mutation\\n' >&2\nexit 7",
+      );
+      let missing = stub.dir.join("missing-task");
+      let launch_error = std::process::Command::new(&missing).output().unwrap_err().to_string();
+      for launch_failure in [false, true] {
+        app.task_exe = if launch_failure {
+          missing.to_str().unwrap().to_owned()
+        } else {
+          stub.executable()
+        };
+        app.current_selection_uuid = Some(hint);
+        app.current_selection_id = Some(9001);
+        app.selection_follow = true;
+        let error = operation(&mut app).unwrap_err();
+        assert!(error.contains(&app.task_exe), "{name}: {error}");
+        if launch_failure {
+          assert!(error.starts_with("Cannot run `"), "{name}: {error}");
+          assert!(error.contains(&launch_error), "{name}: {error}");
+        } else {
+          assert!(error.ends_with("failed (exit status: 7): hook rejected mutation"), "{name}: {error}");
+          assert!(!error.contains("ignored stdout"), "{name}: {error}");
+        }
+        if !matches!(name, "add" | "log" | "undo") {
+          assert!(error.contains(&uuid.to_string()), "{name}: {error}");
+        }
+        let expected_hint = if matches!(name, "annotate" | "duplicate") { uuid } else { hint };
+        assert_eq!(app.current_selection_uuid, Some(expected_hint), "{name}");
+        assert_eq!(app.current_selection_id, Some(9001), "{name}");
+        assert_eq!(app.selection_follow, name != "modify", "{name}");
+        assert_eq!(app.tasks.len(), task_count, "{name}");
+        assert_eq!(stub.calls().len(), if name == "start_stop" { 2 } else { 1 }, "{name}");
+      }
+    }
+  }
+
+  #[cfg(unix)]
+  async fn test_mutation_commands_preserve_arguments_and_parsing() {
+    let mut app = TaskwarriorTui::new("next", false).await.unwrap();
+    assert!(app.tasks.len() >= 3);
+    app.tasks.truncate(3);
+    app.marked = app.tasks.iter().map(|task| *task.uuid()).collect();
+    app.task_table_state.multiple_selection();
+    app.update_task_table_state();
+    let uuids: Vec<String> = app.selected_task_uuids().iter().map(ToString::to_string).collect();
+    let selected_uuid = *app.tasks[0].uuid();
+    let hint = Uuid::nil();
+    let stub = TaskCommandStub::output("normal output\n", "warning\n", 0);
+    app.task_exe = stub.executable();
+    let input = r#""two words" 'project:quoted value' "" "literal;$(false)""#;
+    let extra = ["two words", "project:quoted value", "", "literal;$(false)"];
+    app.command.update(input, 0, &mut app.changes);
+    app.modify.update(input, 0, &mut app.changes);
+    app.current_selection_uuid = Some(hint);
+    app.current_selection_id = Some(9001);
+    let overrides = [
+      "rc.bulk=0",
+      "rc.confirmation=off",
+      "rc.dependency.confirmation=off",
+      "rc.recurrence.confirmation=off",
+    ];
+    let base_args = || overrides.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+    let mut expected = vec![];
+
+    app.task_priority("H").unwrap();
+    assert_eq!(app.current_selection_uuid, None);
+    assert_eq!(app.current_selection_id, None);
+    let mut args = base_args();
+    args.extend(["modify".to_owned(), "priority:H".to_owned()]);
+    args.extend(uuids.clone());
+    expected.push(args);
+
+    for single_selection in [false, true] {
+      if single_selection {
+        app.task_table_state.single_selection();
+        app.current_selection = 0;
+      }
+      let selected_uuids: Vec<String> = app.selected_task_uuids().iter().map(ToString::to_string).collect();
+      for name in ["modify", "annotate", "duplicate"] {
+        app.current_selection_uuid = Some(hint);
+        app.current_selection_id = Some(9001);
+        app.selection_follow = true;
+        app.config.uda_task_report_jump_to_task_on_modify = false;
+        match name {
+          "modify" => app.task_modify(),
+          "annotate" => app.task_annotate(),
+          _ => app.task_duplicate(),
+        }
+        .unwrap();
+        let mut args = base_args();
+        args.extend(selected_uuids.clone());
+        args.push(name.to_owned());
+        if name != "duplicate" {
+          args.extend(extra.iter().map(|arg| arg.to_string()));
+        }
+        expected.push(args);
+        let expected_hint = if single_selection && name != "modify" { selected_uuid } else { hint };
+        assert_eq!(app.current_selection_uuid, Some(expected_hint));
+        assert_eq!(app.current_selection_id, Some(9001));
+        assert_eq!(app.selection_follow, name != "modify");
+      }
+    }
+    app.task_add().unwrap();
+    app.task_log().unwrap();
+    for name in ["add", "log"] {
+      let mut args = vec![name.to_owned()];
+      args.extend(extra.iter().map(|arg| arg.to_string()));
+      expected.push(args);
+    }
+    app.task_undo().unwrap();
+    expected.push(vec!["rc.confirmation=off".to_owned(), "undo".to_owned()]);
+    assert_eq!(stub.calls(), expected);
+
+    app.task_table_state.single_selection();
+    app.current_selection = 0;
+    for invalid in ["'unterminated", "\"unterminated", "trailing\\"] {
+      app.command.update(invalid, 0, &mut app.changes);
+      app.modify.update(invalid, 0, &mut app.changes);
+      for name in ["modify", "annotate", "add", "log"] {
+        app.current_selection_uuid = Some(*app.tasks[1].uuid());
+        app.selection_follow = true;
+        let error = match name {
+          "modify" => app.task_modify(),
+          "annotate" => app.task_annotate(),
+          "add" => app.task_add(),
+          _ => app.task_log(),
+        }
+        .unwrap_err();
+        assert!(error.contains("shlex") && error.contains(invalid), "{name}: {error}");
+        assert_eq!(
+          app.current_selection_uuid,
+          Some(if name == "annotate" { selected_uuid } else { *app.tasks[1].uuid() })
+        );
+        assert_eq!(app.current_selection_id, Some(9001));
+        assert_eq!(app.selection_follow, name != "modify");
+      }
+      assert_eq!(stub.calls(), expected);
+    }
+  }
+
+  #[cfg(unix)]
+  async fn test_add_and_undo_only_follow_successful_output() {
+    let mut app = TaskwarriorTui::new("next", false).await.unwrap();
+    let hint = *app.tasks[0].uuid();
+    app.command.update("'quoted description'", 0, &mut app.changes);
+    for (stdout, jump, status, expected_id) in [
+      ("Created task 4242.\n", true, 0, 4242),
+      ("Created task 4242.\n", false, 0, 9001),
+      ("Created task 4242.\n", true, 7, 9001),
+      ("Created task 4242.\n", false, 7, 9001),
+      ("Created task 4242.\nHook output\n", true, 0, 9001),
+      ("prefix Created task 4242.\n", true, 0, 9001),
+      ("Created task 4242.", true, 0, 9001),
+    ] {
+      let stub = TaskCommandStub::output(stdout, "", status);
+      app.task_exe = stub.executable();
+      app.config.uda_task_report_jump_to_task_on_add = jump;
+      app.current_selection_uuid = Some(hint);
+      app.current_selection_id = Some(9001);
+      let result = app.task_add();
+      if status == 0 {
+        result.unwrap();
+      } else {
+        let error = result.unwrap_err();
+        assert!(error.ends_with(&format!("failed (exit status: 7): {}", stdout.trim())), "{error}");
+      }
+      assert_eq!(app.current_selection_uuid, Some(hint));
+      assert_eq!(app.current_selection_id, Some(expected_id), "{stdout:?}, jump={jump}, status={status}");
+      assert_eq!(stub.calls(), vec![vec!["add", "quoted description"]]);
+    }
+
+    let restored = Uuid::parse_str("12345678-abcd-4abc-8def-123456789abc").unwrap();
+    let output = format!("Restored {}.\nOther task: {}\n", restored.to_string().to_uppercase(), hint);
+    for (stdout, status, expected_uuid) in [
+      (output.as_str(), 0, restored),
+      (output.as_str(), 7, hint),
+      ("No undoable changes.\n", 0, hint),
+    ] {
+      let stub = TaskCommandStub::output(stdout, "", status);
+      app.task_exe = stub.executable();
+      app.current_selection_uuid = Some(hint);
+      app.current_selection_id = Some(9001);
+      let result = app.task_undo();
+      if status == 0 {
+        result.unwrap();
+      } else {
+        let error = result.unwrap_err();
+        assert!(error.ends_with(&format!("failed (exit status: 7): {}", stdout.trim())), "{error}");
+      }
+      assert_eq!(app.current_selection_uuid, Some(expected_uuid));
+      assert_eq!(app.current_selection_id, Some(9001));
+      assert_eq!(stub.calls(), vec![vec!["rc.confirmation=off", "undo"]]);
+    }
+  }
+
+  #[cfg(unix)]
+  async fn test_start_stop_and_quick_tag_toggles() {
+    let mut app = TaskwarriorTui::new("next", false).await.unwrap();
+    app.current_selection = 0;
+    let uuid = app.tasks[0].uuid().to_string();
+    let hint = *app.tasks[1].uuid();
+    for (stdout, status, detail) in [
+      ("Virtual tags ACTIVE\n", 7, "query rejected"),
+      ("No virtual tags here.\n", 0, "Cannot find any tags"),
+    ] {
+      let stub = TaskCommandStub::output(stdout, "query rejected\n", status);
+      app.task_exe = stub.executable();
+      app.current_selection_uuid = Some(hint);
+      app.current_selection_id = Some(9001);
+      let error = app.task_start_stop().unwrap_err();
+      assert!(error.contains(detail) && error.contains(&uuid), "{error}");
+      if status != 0 {
+        assert!(error.contains(&stub.executable()) && error.contains("exit status: 7"), "{error}");
+      }
+      assert_eq!(stub.calls(), vec![vec![uuid.as_str()]]);
+      assert_eq!(app.current_selection_uuid, Some(hint));
+      assert_eq!(app.current_selection_id, Some(9001));
+    }
+    for (stdout, operation) in [
+      ("Virtual tags PENDING\n", "start"),
+      ("Virtual tags ACTIVE PENDING\n", "stop"),
+      ("Virtual ACTIVE\n", "stop"),
+      ("Virtual tags INACTIVE PENDING\n", "start"),
+    ] {
+      let stub = TaskCommandStub::output(stdout, "", 0);
+      app.task_exe = stub.executable();
+      app.current_selection_uuid = Some(hint);
+      app.task_start_stop().unwrap();
+      assert_eq!(stub.calls(), vec![vec![uuid.as_str()], vec![uuid.as_str(), operation]]);
+      assert_eq!(app.current_selection_uuid, Some(*app.tasks[0].uuid()));
+      assert_eq!(app.current_selection_id, Some(9001));
+    }
+    app.config.uda_quick_tag_name = "review".to_owned();
+    for (tags, tag_arg) in [
+      (vec!["existing".to_owned()], "+review"),
+      (vec!["existing".to_owned(), "review".to_owned()], "-review"),
+    ] {
+      let stub = TaskCommandStub::output("", "", 0);
+      app.task_exe = stub.executable();
+      app.tasks[0].set_tags(Some(tags.clone()));
+      app.current_selection_uuid = Some(hint);
+      app.task_quick_tag().unwrap();
+      assert_eq!(stub.calls(), vec![vec![uuid.as_str(), "modify", tag_arg]]);
+      assert_eq!(app.current_selection_uuid, Some(*app.tasks[0].uuid()));
+      assert_eq!(app.current_selection_id, Some(9001));
+      assert_eq!(app.tasks[0].tags(), Some(&tags));
+    }
+  }
+
+  #[cfg(unix)]
+  async fn test_per_task_mutations_stop_after_first_failure() {
+    let mut app = TaskwarriorTui::new("next", false).await.unwrap();
+    assert!(app.tasks.len() >= 3);
+    app.tasks.truncate(3);
+    for task in &mut app.tasks {
+      task.set_tags(Some(vec!["existing".to_owned()]));
+    }
+    app.config.uda_quick_tag_name = "review".to_owned();
+    app.marked = app.tasks.iter().map(|task| *task.uuid()).collect();
+    app.task_table_state.multiple_selection();
+    app.update_task_table_state();
+    let marked = app.marked.clone();
+    let selected: HashSet<String> = app.selected_task_uuids().iter().map(ToString::to_string).collect();
+    assert_eq!(selected.len(), 3);
+    for (start_stop, fail_call) in [(false, 2), (true, 4), (true, 3)] {
+      let stub = TaskCommandStub::new(&format!(
+        "if [ \"$call\" -eq {fail_call} ]; then printf 'hook rejected mutation for %s\\n' \"$1\" >&2; exit 7; fi\nif [ \"$#\" -eq 1 ]; then printf 'Virtual tags PENDING\\n'; exit 0; fi\nprintf '%s\\n' \"$1\" >> \"$dir/applied\""
+      ));
+      app.task_exe = stub.executable();
+      app.current_selection_uuid = Some(Uuid::nil());
+      app.current_selection_id = Some(9001);
+      let error = if start_stop { app.task_start_stop() } else { app.task_quick_tag() }.unwrap_err();
+      let calls = stub.calls();
+      let first = calls.first().unwrap()[0].as_str();
+      let failed = calls.last().unwrap()[0].as_str();
+      assert_ne!(first, failed);
+      assert!(selected.contains(first) && selected.contains(failed));
+      assert!(
+        error.contains(&stub.executable()) && error.contains(failed) && error.contains("exit status: 7"),
+        "{error}"
+      );
+      assert!(error.ends_with(&format!("hook rejected mutation for {failed}")), "{error}");
+      assert!(!error.contains(first), "{error}");
+      let expected = match fail_call {
+        3 => vec![vec![first], vec![first, "start"], vec![failed]],
+        4 => vec![vec![first], vec![first, "start"], vec![failed], vec![failed, "start"]],
+        _ => vec![vec![first, "modify", "+review"], vec![failed, "modify", "+review"]],
+      };
+      assert_eq!(calls, expected);
+      assert_eq!(fs::read_to_string(stub.dir.join("applied")).unwrap(), format!("{first}\n"));
+      assert_eq!(app.current_selection_uuid, Some(Uuid::nil()));
+      assert_eq!(app.current_selection_id, Some(9001));
+      assert_eq!(app.marked, marked);
+      assert_eq!(app.task_table_state.marked().count(), 3);
+    }
   }
 
   #[test]
@@ -4660,7 +4960,6 @@ mod tests {
   }
 
   fn setup() {
-    use std::process::Stdio;
     let mut f = File::open(get_taskdata_path().parent().unwrap().join("export.json")).unwrap();
     let mut s = String::new();
     f.read_to_string(&mut s).unwrap();
@@ -4869,6 +5168,16 @@ mod tests {
     test_draw_timesheet_styles_week_headers_with_actions().await;
     test_update_timesheet_uses_current_week_events().await;
     // test_draw_task_report();
+    #[cfg(unix)]
+    test_selected_commands_preserve_selection_on_failure().await;
+    #[cfg(unix)]
+    {
+      test_mutation_commands_check_failures().await;
+      test_mutation_commands_preserve_arguments_and_parsing().await;
+      test_add_and_undo_only_follow_successful_output().await;
+      test_start_stop_and_quick_tag_toggles().await;
+      test_per_task_mutations_stop_after_first_failure().await;
+    }
     test_task_tags().await;
     test_task_style().await;
     test_task_style_keyword_color().await;
@@ -4990,7 +5299,7 @@ mod tests {
     assert_eq!(style, Style::default());
 
     let task = app.task_by_id(11).unwrap();
-    let style = app.style_for_task(&task);
+    let _style = app.style_for_task(&task);
   }
 
   async fn test_task_style_keyword_color() {
@@ -5761,7 +6070,7 @@ mod tests {
     let now = Local::now();
     let now = TimeZone::from_utc_datetime(now.offset(), &now.naive_utc());
 
-    let mut command = std::process::Command::new(&task_exe());
+    let mut command = std::process::Command::new(task_exe());
     command.arg("add");
     let tomorrow = now + chrono::Duration::days(1);
     let message = format!(
@@ -5791,7 +6100,7 @@ mod tests {
     let task = app.task_by_id(task_id).unwrap();
     assert_task_has_tags(&task, &["DUE", "MONTH", "PENDING", "QUARTER", "TOMORROW", "UDA", "UNBLOCKED", "YEAR"]);
 
-    let output = std::process::Command::new(&task_exe())
+    let _output = std::process::Command::new(task_exe())
       .arg("rc.confirmation=off")
       .arg("undo")
       .output()
@@ -5812,9 +6121,9 @@ mod tests {
     assert_eq!(app.current_context_filter, "");
 
     let now = Local::now();
-    let now = TimeZone::from_utc_datetime(now.offset(), &now.naive_utc());
+    let _now = TimeZone::from_utc_datetime(now.offset(), &now.naive_utc());
 
-    let mut command = std::process::Command::new(&task_exe());
+    let mut command = std::process::Command::new(task_exe());
     command.arg("add");
     let message = "'new task for testing earlier today' due:now";
 
@@ -5851,7 +6160,7 @@ mod tests {
       ],
     );
 
-    let output = std::process::Command::new(&task_exe())
+    let _output = std::process::Command::new(task_exe())
       .arg("rc.confirmation=off")
       .arg("undo")
       .output()
@@ -5874,7 +6183,7 @@ mod tests {
     let now = Local::now();
     let now = TimeZone::from_utc_datetime(now.offset(), &now.naive_utc());
 
-    let mut command = std::process::Command::new(&task_exe());
+    let mut command = std::process::Command::new(task_exe());
     command.arg("add");
     let later_today = now
       .with_hour(23)
@@ -5914,7 +6223,7 @@ mod tests {
       &["DUE", "DUETODAY", "MONTH", "PENDING", "QUARTER", "TODAY", "UDA", "UNBLOCKED", "YEAR"],
     );
 
-    let output = std::process::Command::new(&task_exe())
+    let _output = std::process::Command::new(task_exe())
       .arg("rc.confirmation=off")
       .arg("undo")
       .output()
@@ -5971,7 +6280,7 @@ mod tests {
     assert_eq!(app.current_context_filter, "");
 
     let now = Local::now();
-    let now = TimeZone::from_utc_datetime(now.offset(), &now.naive_utc());
+    let _now = TimeZone::from_utc_datetime(now.offset(), &now.naive_utc());
 
     app.update(true).await.unwrap();
 
@@ -6020,7 +6329,7 @@ mod tests {
     assert_eq!(app.current_context_filter, "");
 
     let now = Local::now();
-    let now = TimeZone::from_utc_datetime(now.offset(), &now.naive_utc());
+    let _now = TimeZone::from_utc_datetime(now.offset(), &now.naive_utc());
 
     app.mode = Mode::Tasks(Action::Modify);
     match app.task_table_state.mode() {
@@ -6149,6 +6458,8 @@ mod tests {
     terminal.backend().assert_buffer(&expected2);
   }
 
+  #[tokio::test]
+  #[ignore = "Legacy test was previously disabled; needs review before enabling"]
   async fn test_draw_task_report() {
     let mut expected = Buffer::with_lines(vec![
       "╭Task|Calendar───────────────────────────────────╮",
@@ -6214,9 +6525,9 @@ mod tests {
     assert_eq!(app.current_context_filter, "");
 
     let now = Local::now();
-    let now = TimeZone::from_utc_datetime(now.offset(), &now.naive_utc());
+    let _now = TimeZone::from_utc_datetime(now.offset(), &now.naive_utc());
 
-    let mut command = std::process::Command::new(&task_exe());
+    let mut command = std::process::Command::new(task_exe());
     command.arg("add");
     let message = "'new task 1 for testing draw' priority:U";
 
@@ -6232,7 +6543,7 @@ mod tests {
     let task_id = caps["task_id"].parse::<u64>().unwrap();
     assert_eq!(task_id, total_tasks + 1);
 
-    let mut command = std::process::Command::new(&task_exe());
+    let mut command = std::process::Command::new(task_exe());
     command.arg("add");
     let message = "'new task 2 for testing draw' priority:U +none";
 
@@ -6273,12 +6584,12 @@ mod tests {
       })
       .unwrap();
 
-    let output = std::process::Command::new(&task_exe())
+    let _output = std::process::Command::new(task_exe())
       .arg("rc.confirmation=off")
       .arg("undo")
       .output()
       .unwrap();
-    let output = std::process::Command::new(&task_exe())
+    let _output = std::process::Command::new(task_exe())
       .arg("rc.confirmation=off")
       .arg("undo")
       .output()
@@ -6558,7 +6869,8 @@ mod tests {
     assert!(view.contains(completed_description), "{view}");
   }
 
-  // #[test]
+  #[tokio::test]
+  #[ignore = "Legacy test was previously disabled; needs review before enabling"]
   async fn test_draw_context_menu() {
     let mut expected = Buffer::with_lines(vec![
       "╭Context───────────────────────────────────────────────────────────────────────╮",
@@ -6617,7 +6929,8 @@ mod tests {
     terminal.backend().assert_buffer(&expected);
   }
 
-  // #[test]
+  #[tokio::test]
+  #[ignore = "Legacy test was previously disabled; needs review before enabling"]
   async fn test_graphemes() {
     dbg!("写作业".graphemes(true).count());
     dbg!(UnicodeWidthStr::width("写作业"));
@@ -6650,7 +6963,8 @@ mod tests {
     dbg!(position);
   }
 
-  // #[test]
+  #[tokio::test]
+  #[ignore = "Legacy test was previously disabled; needs review before enabling"]
   async fn test_taskwarrior_tui_completion() {
     let mut app = TaskwarriorTui::new("next", false).await.unwrap();
     app.handle_input(KeyCode::Char('z')).await.unwrap();
