@@ -247,7 +247,7 @@ impl TaskwarriorTui {
       task_info_location_override: None,
       task_info_location_override_width: None,
       config: c,
-      task_report_table: TaskReportTable::new(&data, report, &task_exe)?,
+      task_report_table: TaskReportTable::new(&data, report)?,
       calendar_year: Local::now().year(),
       help_popup: Help::new(&kc),
       last_export: None,
@@ -447,29 +447,14 @@ impl TaskwarriorTui {
     }
   }
 
-  pub fn get_context(&mut self) -> Result<()> {
-    let output = std::process::Command::new(&self.task_exe).arg("_get").arg("rc.context").output()?;
-    self.current_context = String::from_utf8_lossy(&output.stdout).to_string();
-    self.current_context = self.current_context.strip_suffix('\n').unwrap_or("").to_string();
+  pub fn get_context(&mut self, data: &str) {
+    // Hack: use a trailing space to match the whole key instead of a prefix
+    self.current_context = Config::get_config("context ", data).unwrap_or_default();
 
-    // support new format for context
-    let output = std::process::Command::new(&self.task_exe)
-      .arg("_get")
-      .arg(format!("rc.context.{}.read", self.current_context))
-      .output()?;
-    self.current_context_filter = String::from_utf8_lossy(&output.stdout).to_string();
-    self.current_context_filter = self.current_context_filter.strip_suffix('\n').unwrap_or("").to_string();
-
-    // If new format is not used, check if old format is used
-    if self.current_context_filter.is_empty() {
-      let output = std::process::Command::new(&self.task_exe)
-        .arg("_get")
-        .arg(format!("rc.context.{}", self.current_context))
-        .output()?;
-      self.current_context_filter = String::from_utf8_lossy(&output.stdout).to_string();
-      self.current_context_filter = self.current_context_filter.strip_suffix('\n').unwrap_or("").to_string();
-    }
-    Ok(())
+    // Support new format for context if possible
+    self.current_context_filter = Config::get_config(&format!("context.{}.read ", self.current_context), data)
+      .or_else(|| Config::get_config(&format!("context.{} ", self.current_context), data))
+      .unwrap_or_default();
   }
 
   pub fn draw(&mut self, f: &mut Frame) {
@@ -1634,7 +1619,8 @@ impl TaskwarriorTui {
   pub async fn update(&mut self, force: bool) -> Result<()> {
     trace!("self.update({:?});", force);
     if force || self.dirty || self.tasks_changed_since(self.last_export).unwrap_or(true) {
-      self.get_context()?;
+      let data = Self::task_show_output(&self.task_exe)?;
+      self.get_context(&data);
       let task_uuids = self.selected_task_uuids();
       if self.selection_follow
         && self.current_selection_uuid.is_none()
@@ -1645,13 +1631,13 @@ impl TaskwarriorTui {
       }
       self.selection_follow = true;
 
-      self.task_report_table.export_headers(None, &self.report, &self.task_exe)?;
+      self.task_report_table.export_headers(&data, &self.report)?;
       self.export_tasks()?;
       if self.config.uda_task_report_use_all_tasks_for_completion {
         self.export_all_tasks()?;
       }
       self.contexts.update_data(&self.task_exe)?;
-      self.reports.update_data(&self.report, &Self::task_show_output(&self.task_exe)?);
+      self.reports.update_data(&self.report, &data);
       self.projects.update_data(&self.task_exe)?;
       self.update_timesheet()?;
       self.update_tags();
@@ -1948,7 +1934,7 @@ impl TaskwarriorTui {
       self.filter.insert(c, 1, &mut self.changes);
     }
 
-    self.task_report_table.export_headers(Some(data), &self.report, &self.task_exe)?;
+    self.task_report_table.export_headers(data, &self.report)?;
     Ok(true)
   }
 

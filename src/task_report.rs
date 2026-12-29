@@ -1,5 +1,3 @@
-use std::process::Command;
-
 use anyhow::Result;
 use chrono::{Local, NaiveDateTime};
 use itertools::join;
@@ -115,7 +113,7 @@ pub struct TaskReportTable {
 }
 
 impl TaskReportTable {
-  pub fn new(data: &str, report: &str, task_exe: &str) -> Result<Self> {
+  pub fn new(data: &str, report: &str) -> Result<Self> {
     let virtual_tags = vec![
       "PROJECT",
       "BLOCKED",
@@ -161,56 +159,31 @@ impl TaskReportTable {
       date_time_vague_precise: false,
       date_format: "%Y-%m-%d".to_string(),
     };
-    task_report_table.export_headers(Some(data), report, task_exe)?;
+    task_report_table.export_headers(data, report)?;
     Ok(task_report_table)
   }
 
-  pub fn export_headers(&mut self, data: Option<&str>, report: &str, task_exe: &str) -> Result<()> {
+  pub fn export_headers(&mut self, data: &str, report: &str) -> Result<()> {
     self.columns = vec![];
     self.labels = vec![];
 
-    let data = if let Some(s) = data {
-      s.to_string()
-    } else {
-      let output = Command::new(task_exe)
-        .arg("show")
-        .arg("rc.defaultwidth=0")
-        .arg(format!("report.{}.columns", report))
-        .output()?;
-      String::from_utf8_lossy(&output.stdout).into_owned()
-    };
-
     for line in data.split('\n') {
       if line.starts_with(format!("report.{}.columns", report).as_str()) {
-        let column_names = line.split_once(' ').unwrap().1;
+        let column_names = line.split_once(' ').unwrap().1.trim();
         for column in column_names.split(',') {
           self.columns.push(column.to_string());
         }
       }
     }
 
-    let output = Command::new(task_exe)
-      .arg("show")
-      .arg("rc.defaultwidth=0")
-      .arg(format!("report.{}.labels", report))
-      .output()?;
-    let data = String::from_utf8_lossy(&output.stdout);
-
     for line in data.split('\n') {
       if line.starts_with(format!("report.{}.labels", report).as_str()) {
-        let label_names = line.split_once(' ').unwrap().1;
+        let label_names = line.split_once(' ').unwrap().1.trim();
         for label in label_names.split(',') {
           self.labels.push(label.to_string());
         }
       }
     }
-
-    let output = Command::new(task_exe)
-      .arg("show")
-      .arg("rc.defaultwidth=0")
-      .arg(format!("report.{}.dateformat", report))
-      .output()?;
-    let data = String::from_utf8_lossy(&output.stdout);
 
     for line in data.split('\n') {
       if line.starts_with(format!("report.{}.dateformat", report).as_str()) {
