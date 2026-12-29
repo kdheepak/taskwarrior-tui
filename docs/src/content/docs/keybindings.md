@@ -113,7 +113,7 @@ Keybindings for filter / command prompt:
 
     BACKTAB | Ctrl + p: tab complete     - Cycle to previous element
 
-Keybindings for context switcher:
+Keybindings for the context switcher, which lists each context by its full name, including spaces:
 
     j: {selected+=1}                     - Move forward a context
 

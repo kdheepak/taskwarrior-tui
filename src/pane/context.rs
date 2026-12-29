@@ -1,4 +1,5 @@
 use anyhow::Result;
+use unicode_truncate::UnicodeTruncateStr;
 
 use std::process::Command;
 
@@ -76,6 +77,12 @@ impl ContextsState {
   }
 
   fn parse(data: &str) -> Vec<ContextDetails> {
+    // Both Taskwarrior 2 and 3 leave the name blank on write rows. Their
+    // indentation gives the display column of the type, even for names containing "read".
+    let type_column = data.lines().find_map(|line| {
+      let row = line.trim_start();
+      (line.starts_with("  ") && row.starts_with("write ")).then_some(line.len() - row.len())
+    });
     let mut rows: Vec<ContextDetails> = vec![];
     for (i, line) in data.trim().split('\n').enumerate() {
       if line.starts_with("  ") && line.trim().starts_with("write") {
@@ -97,12 +104,14 @@ impl ContextsState {
       if i == 0 || line.chars().all(|c| c == '-' || c == ' ') {
         continue;
       }
-      let mut s = line.split_whitespace();
-      let name = s.next().unwrap_or_default();
+      let name = type_column
+        .map(|column| line.unicode_truncate(column).0.trim_end())
+        .filter(|name| line[name.len()..].trim_start().starts_with("read "))
+        .unwrap_or_else(|| line.split_whitespace().next().unwrap_or_default());
+      let mut s = line[name.len()..].split_whitespace();
       let typ = s.next().unwrap_or_default();
       let active = s.last().unwrap_or_default();
-      let definition = line.replacen(name, "", 1);
-      let definition = definition.replacen(typ, "", 1);
+      let definition = line[name.len()..].trim_start().strip_prefix(typ).unwrap_or_default();
       let definition = definition.strip_suffix(active).unwrap_or_default();
       rows.push(ContextDetails::new(
         name.to_string(),
@@ -154,5 +163,23 @@ mod tests {
     .join("\n");
     let rows = ContextsState::parse(&data);
     assert_eq!(names(&rows), ["agent"]);
+  }
+
+  #[test]
+  fn parse_keeps_spaces_in_context_names() {
+    let data = [
+      "Name            Type  Definition    Active",
+      "--------------  ----- ------------- ------",
+      "my  work        read  +work         no",
+      "                write +work         no",
+      "本 to read now  read  project:books yes",
+      "                write project:books yes",
+    ]
+    .join("\n");
+    let rows = ContextsState::parse(&data);
+    assert_eq!(names(&rows), ["my  work", "本 to read now"]);
+    assert_eq!(rows[0].type_, "read");
+    assert_eq!(rows[1].definition, "project:books");
+    assert_eq!(rows[1].active, "yes");
   }
 }
