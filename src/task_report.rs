@@ -323,7 +323,7 @@ impl TaskReportTable {
         ),
         None => "".to_string(),
       },
-      "scheduled" => match task.scheduled() {
+      "scheduled" | "scheduled.formatted" => match task.scheduled() {
         Some(v) => format_date(NaiveDateTime::new(v.date(), v.time()), None),
         None => "".to_string(),
       },
@@ -335,7 +335,7 @@ impl TaskReportTable {
         ),
         None => "".to_string(),
       },
-      "due" => match task.due() {
+      "due" | "due.formatted" => match task.due() {
         Some(v) => format_date(NaiveDateTime::new(v.date(), v.time()), Some(self.date_format.clone())),
         None => "".to_string(),
       },
@@ -347,7 +347,7 @@ impl TaskReportTable {
         ),
         None => "".to_string(),
       },
-      "until" => match task.until() {
+      "until" | "until.formatted" => match task.until() {
         Some(v) => format_date(NaiveDateTime::new(v.date(), v.time()), None),
         None => "".to_string(),
       },
@@ -356,7 +356,7 @@ impl TaskReportTable {
         Local::now().naive_utc(),
         self.date_time_vague_precise,
       ),
-      "entry" => format_date(NaiveDateTime::new(task.entry().date(), task.entry().time()), None),
+      "entry" | "entry.formatted" => format_date(NaiveDateTime::new(task.entry().date(), task.entry().time()), None),
       "start.age" => match task.start() {
         Some(v) => vague_format_date_time(
           NaiveDateTime::new(v.date(), v.time()),
@@ -365,7 +365,7 @@ impl TaskReportTable {
         ),
         None => "".to_string(),
       },
-      "start" => match task.start() {
+      "start" | "start.formatted" => match task.start() {
         Some(v) => format_date(NaiveDateTime::new(v.date(), v.time()), None),
         None => "".to_string(),
       },
@@ -377,7 +377,7 @@ impl TaskReportTable {
         ),
         None => "".to_string(),
       },
-      "end" => match task.end() {
+      "end" | "end.formatted" => match task.end() {
         Some(v) => format_date(NaiveDateTime::new(v.date(), v.time()), None),
         None => "".to_string(),
       },
@@ -438,6 +438,10 @@ impl TaskReportTable {
           Local::now().naive_utc(),
           self.date_time_vague_precise,
         ),
+        None => "".to_string(),
+      },
+      "wait.formatted" => match task.wait() {
+        Some(v) => format_date(NaiveDateTime::new(v.date(), v.time()), None),
         None => "".to_string(),
       },
       "wait.remaining" => match task.wait() {
@@ -504,5 +508,56 @@ impl TaskReportTable {
     };
 
     utils::display_control_chars(&value)
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use task_hookrs::import::import;
+
+  fn table(columns: &[&str], date_format: &str) -> TaskReportTable {
+    TaskReportTable {
+      labels: vec![],
+      columns: columns.iter().map(ToString::to_string).collect(),
+      tasks: vec![],
+      virtual_tags: vec![],
+      description_width: 100,
+      date_time_vague_precise: false,
+      date_format: date_format.to_string(),
+    }
+  }
+
+  #[test]
+  fn formatted_date_columns_are_rendered() {
+    let json = r#"[{"id":1,"description":"t","status":"pending","uuid":"00000000-0000-0000-0000-000000000001",
+      "entry":"20260101T000000Z","start":"20260102T000000Z","scheduled":"20260103T000000Z","due":"20261225T000000Z",
+      "until":"20261226T000000Z","end":"20261227T000000Z","wait":"20260104T000000Z"}]"#;
+    let tasks = import(json.as_bytes()).unwrap();
+    let columns = [
+      "due",
+      "due.formatted",
+      "scheduled",
+      "scheduled.formatted",
+      "until",
+      "until.formatted",
+      "entry",
+      "entry.formatted",
+      "start",
+      "start.formatted",
+      "end",
+      "end.formatted",
+      "wait.formatted",
+    ];
+    let mut t = table(&columns, &taskwarrior_to_chrono("a"));
+    t.generate_table(&tasks);
+    let row = &t.tasks[0];
+    assert_eq!(row[1], row[0], "due.formatted differs from due");
+    assert_eq!(row[1].chars().count(), 3, "due.formatted should use the report dateformat: {:?}", row[1]);
+    for i in (2..columns.len() - 1).step_by(2) {
+      assert!(!row[i].is_empty(), "{} is empty", columns[i]);
+      assert_eq!(row[i + 1], row[i], "{} differs from {}", columns[i + 1], columns[i]);
+    }
+    assert!(!row[12].is_empty(), "wait.formatted is empty");
   }
 }
