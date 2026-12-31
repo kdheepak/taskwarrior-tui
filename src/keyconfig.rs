@@ -195,7 +195,7 @@ impl KeyConfig {
   }
 
   pub fn check(&self) -> Result<()> {
-    let mut elements = vec![
+    let elements = vec![
       &self.quit,
       &self.refresh,
       &self.go_to_bottom,
@@ -227,13 +227,14 @@ impl KeyConfig {
       &self.next_tab,
       &self.previous_tab,
     ];
-    let l = elements.len();
-    elements.dedup();
-    if l == elements.len() {
-      Ok(())
-    } else {
-      Err(anyhow!("Duplicate keys found in key config"))
+    let mut seen = Vec::with_capacity(elements.len());
+    for element in elements {
+      if seen.contains(&element) {
+        return Err(anyhow!("Duplicate keys found in key config"));
+      }
+      seen.push(element);
     }
+    Ok(())
   }
 
   fn get_config(config: &str, data: &str) -> Option<KeyCode> {
@@ -261,4 +262,22 @@ impl KeyConfig {
 fn has_just_one_char(s: &str) -> bool {
   let mut chars = s.chars();
   chars.next().is_some() && chars.next().is_none()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn default_keyconfig_passes_check() {
+    assert!(KeyConfig::default().check().is_ok());
+  }
+
+  #[test]
+  fn non_consecutive_duplicate_keys_fail_check() {
+    let mut kc = KeyConfig::default();
+    kc.previous_tab = kc.quit;
+    let err = kc.check().unwrap_err();
+    assert!(err.to_string().contains("Duplicate keys found"));
+  }
 }
