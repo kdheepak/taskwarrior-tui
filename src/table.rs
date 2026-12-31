@@ -397,7 +397,10 @@ where
           state.offset
         }
       });
-      for (i, row) in self.rows.skip(state.offset).take(remaining).enumerate() {
+      // Don't leave empty space below the last row, e.g. after a filter made the list shorter
+      let rows: Vec<_> = self.rows.collect();
+      state.offset = state.offset.min(rows.len().saturating_sub(remaining));
+      for (i, row) in rows.into_iter().skip(state.offset).take(remaining).enumerate() {
         let (data, style, symbol) = match row {
           Row::StyledData(d, _) if Some(i) == state.current_selection().map(|s| s - state.offset) => match state.mode {
             TableMode::MultipleSelection => {
@@ -478,5 +481,47 @@ where
   fn render(self, area: Rect, buf: &mut Buffer) {
     let mut state = TaskwarriorTuiTableState::default();
     StatefulWidget::render(self, area, buf, &mut state);
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn render(state: &mut TaskwarriorTuiTableState, row_count: usize) -> Vec<String> {
+    let area = Rect::new(0, 0, 20, 12);
+    let mut buf = Buffer::empty(area);
+    let rows = (0..row_count).map(|i| Row::StyledData(vec![format!("row{i}")].into_iter(), Style::default()));
+    let widths = [Constraint::Length(18)];
+    let table = Table::new(["Name"].iter(), rows).widths(&widths);
+    StatefulWidget::render(table, area, &mut buf, state);
+    (0..area.height)
+      .map(|y| (0..area.width).map(|x| buf[(x, y)].symbol()).collect::<String>())
+      .filter(|line| line.contains("row"))
+      .map(|line| line.trim().to_string())
+      .collect()
+  }
+
+  #[test]
+  fn fills_the_table_when_the_list_gets_shorter() {
+    let mut state = TaskwarriorTuiTableState::default();
+    state.select(Some(200));
+    let visible = render(&mut state, 201).len();
+    assert!(visible > 1);
+
+    state.select(Some(100));
+    let rows = render(&mut state, 101);
+    assert_eq!(rows.len(), visible);
+    assert_eq!(rows.last().unwrap(), "row100");
+  }
+
+  #[test]
+  fn shows_every_row_when_they_all_fit() {
+    let mut state = TaskwarriorTuiTableState::default();
+    state.select(Some(200));
+    render(&mut state, 201);
+
+    state.select(Some(2));
+    assert_eq!(render(&mut state, 3), ["row0", "row1", "row2"]);
   }
 }
