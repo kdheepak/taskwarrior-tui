@@ -25,6 +25,10 @@ uda.taskwarrior-tui.task-report.info-show=true
 uda.taskwarrior-tui.task-report.info-location=auto
 uda.taskwarrior-tui.task-report.looping=true
 uda.taskwarrior-tui.task-report.use-alternate-style=true
+uda.taskwarrior-tui.task-report.use-all-tasks-for-completion=false
+uda.taskwarrior-tui.task-report.date-time-vague-more-precise=false
+uda.taskwarrior-tui.task-report.pre-fill-task-meta-data=false
+uda.taskwarrior-tui.task-report.task-detail-prefetch=10
 uda.taskwarrior-tui.task-report.jump-to-task-on-add=true
 uda.taskwarrior-tui.task-report.jump-to-task-on-modify=true
 uda.taskwarrior-tui.task-report.prompt-on-undo=false
@@ -48,12 +52,16 @@ uda.taskwarrior-tui.context-menu.close-on-select=true
 uda.taskwarrior-tui.report-menu.select-on-move=false
 uda.taskwarrior-tui.report-menu.close-on-select=true
 uda.taskwarrior-tui.tabs.change-focus-rotate=false
+uda.taskwarrior-tui.tick-rate=250
 uda.taskwarrior-tui.quick-tag.name=next
 # UI chrome styles (support all Taskwarrior color formats)
 uda.taskwarrior-tui.style.title=         # default: LightCyan foreground
 uda.taskwarrior-tui.style.title.border=  # default: White foreground
 uda.taskwarrior-tui.style.help.gauge=    # default: Gray foreground
 uda.taskwarrior-tui.style.command.error= # default: Red foreground
+uda.taskwarrior-tui.style.calendar.today= # default: bold
+uda.taskwarrior-tui.style.report.completion-pane= # default: Black on light gray
+uda.taskwarrior-tui.style.report.completion-pane-highlight= # default: same as completion-pane
 ```
 
 See [color configuration](./colors.md) for supported color formats and additional TUI style keys such as `uda.taskwarrior-tui.style.navbar` and `uda.taskwarrior-tui.style.command`.

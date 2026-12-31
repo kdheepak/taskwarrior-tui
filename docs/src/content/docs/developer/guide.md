@@ -90,11 +90,11 @@ cargo run --release
 
 ## Testing an Individual Function
 
-If you want to test the `test_taskwarrior_timing` function in `src/app.rs`:
+If you want to test the `test_run_task_command_checks_exit_status` function in `src/app.rs`:
 
 ```bash
 mise run taskwarrior-tui:setup-testdata
-cargo test -- app::tests::test_taskwarrior_timing --nocapture
+cargo test -- app::tests::test_run_task_command_checks_exit_status --nocapture
 ```
 
 ## Getting Logs
